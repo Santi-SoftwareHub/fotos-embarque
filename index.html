@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#10231c">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' https://script.google.com https://script.googleusercontent.com">
+<title>Fotos do Embarque</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icone-192.png">
+<style>
+  :root { --fundo:#10231c; --cartao:#1a362c; --texto:#f2f7f4; --fraco:#a9c2b6; --acao:#3ddc84; --aviso:#ffc857; --erro:#ff8a7a; }
+  * { box-sizing:border-box; }
+  html, body { height:100%; margin:0; }
+  body { background:var(--fundo); color:var(--texto); font:17px/1.4 system-ui, sans-serif; overscroll-behavior:none; }
+  [hidden] { display:none !important; }
+  .tela { height:100dvh; display:flex; flex-direction:column; padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  .rolar { overflow:auto; padding:20px; gap:14px; }
+  h1 { font-size:22px; margin:0; } p { margin:0; } .fraco { color:var(--fraco); font-size:15px; }
+  button { font:600 18px/1.2 system-ui, sans-serif; border:0; border-radius:14px; padding:16px 18px; min-height:56px; background:var(--cartao); color:var(--texto); }
+  button.acao { background:var(--acao); color:#06281a; } button:disabled { opacity:.45; }
+  button:focus-visible, input:focus-visible { outline:3px solid var(--aviso); outline-offset:2px; }
+  input { font:18px system-ui, sans-serif; width:100%; padding:14px; border-radius:12px; border:2px solid #3b6152; background:#0b1a15; color:var(--texto); }
+  label { display:block; font-weight:600; } label input { margin-top:6px; font-weight:400; }
+  .faixa { padding:12px 16px; background:var(--cartao); } .faixa b { font-size:20px; font-variant-numeric:tabular-nums; }
+  .aviso { color:var(--aviso); } .erro { color:var(--erro); } .bom { color:var(--acao); }
+  .quadro { flex:1; min-height:0; position:relative; background:#000; overflow:hidden; }
+  video, #foto { width:100%; height:100%; object-fit:contain; display:block; }
+  .pe { display:flex; gap:12px; padding:14px 16px; align-items:center; } .pe > * { flex:1; }
+  #disparar { flex:0 0 78px; height:78px; border-radius:50%; background:#fff; border:7px solid var(--acao); }
+  #zoom { width:100%; height:30dvh; display:block; background:#000; border-top:3px solid var(--acao); }
+  li { padding:10px 0; border-bottom:1px solid #2b4c3f; overflow-wrap:anywhere; } ul { list-style:none; margin:0; padding:0; }
+  #qr { width:min(320px, 100%); image-rendering:pixelated; border-radius:10px; }
+</style>
+</head>
+<body>
+<section class="tela rolar" id="t-conectar" hidden>
+  <h1>Conectar este celular</h1>
+  <p id="conectar-msg" role="status">Este aparelho ainda não está conectado. No computador, abra esta mesma página, preencha os dados abaixo e aponte a câmera do celular para o código que aparecer.</p>
+  <form id="f-conectar" autocomplete="off">
+    <p><label>Endereço da ponte (termina em /exec)<input id="c-url" type="url" required></label></p><br>
+    <p><label>Chave das fotos<input id="c-chave" type="password" autocomplete="off" required></label></p><br>
+    <div class="pe" style="padding:0"><button type="button" id="b-qr">Mostrar código para o celular</button><button class="acao">Conectar este aparelho</button></div>
+  </form>
+  <canvas id="qr" hidden role="img" aria-label="Código QR para conectar o celular"></canvas>
+</section>
+
+<section class="tela" id="t-camera" hidden>
+  <div class="faixa" role="status"><b id="cam-awb">Aponte para a etiqueta</b><br><span class="fraco" id="cam-dica">Enquadre a etiqueta e o visor da balança, sem flash</span></div>
+  <div class="quadro"><video id="video" playsinline muted autoplay></video></div>
+  <div class="pe"><button id="b-fila">Enviadas</button><button id="disparar" aria-label="Tirar foto"></button><button id="b-luz" disabled>Luz</button></div>
+</section>
+
+<section class="tela" id="t-revisar" hidden>
+  <div class="faixa" role="status"><b id="rev-awb"></b><br><span id="rev-dica"></span></div>
+  <div class="quadro"><img id="foto" alt="Foto tirada agora; toque para ampliar um ponto"></div>
+  <canvas id="zoom" role="img" aria-label="Visor da balança ampliado"></canvas>
+  <div class="faixa"><b>Dá para ler o peso?</b> <span class="fraco">Toque na foto para ampliar outro ponto.</span></div>
+  <div class="pe"><button id="b-outra">Não, tirar outra</button><button class="acao" id="b-enviar">Sim, enviar</button></div>
+</section>
+
+<section class="tela rolar" id="t-digitar" hidden>
+  <h1>Não li o código de barras</h1>
+  <p>O melhor é tirar outra foto mais de perto, sem reflexo na etiqueta. Se não der, digite o número da etiqueta (TRK#, 12 números).</p>
+  <form id="f-awb"><label>Número da etiqueta<input id="d-awb" inputmode="numeric" maxlength="16" autocomplete="off"></label><p class="erro" id="d-erro" role="alert"></p>
+    <div class="pe" style="padding:14px 0"><button type="button" id="b-dig-outra">Tirar outra</button><button class="acao">Usar este número</button></div></form>
+  <button id="b-sem">Enviar sem o número</button>
+</section>
+
+<section class="tela rolar" id="t-fila" hidden>
+  <h1>Fotos</h1>
+  <p id="fila-msg" role="status"></p>
+  <ul id="fila-lista"></ul>
+  <button class="acao" id="b-voltar">Voltar para a câmera</button>
+  <button id="b-ligar-outro">Trocar a conexão</button>
+  <p class="fraco">A foto fica só dentro deste aplicativo até chegar ao Drive e então é apagada. Não vai para a galeria. Não limpe os dados do Chrome com fotos esperando.</p>
+</section>
+<script src="qr.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
