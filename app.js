@@ -2,7 +2,7 @@
 // A foto fica so no banco interno do aplicativo (nunca na galeria) e e apagada quando a ponte
 // devolve o mesmo sha256, ou seja, quando chegou inteira. Codigo oficial: fotos\app, no projeto.
 'use strict';
-const VERSAO = '1.1';   // aumentar a cada publicacao: e por ela que o celular sabe que ha versao nova
+const VERSAO = '1.2';   // aumentar a cada publicacao: e por ela que o celular sabe que ha versao nova
 const $ = id => document.getElementById(id);
 const LOCAL = location.hostname === 'localhost';   // so para testar no computador, com a ponte de mentira
 const ENDERECO = /^https:\/\/script\.google\.com\/macros\/s\/([A-Za-z0-9_-]{20,120})\/exec$/;
@@ -169,6 +169,7 @@ async function tirar() {
 }
 $('disparar').addEventListener('click', async () => {
   if (!trilha || $('video').readyState < 2 || $('disparar').disabled) return;
+  $('ok').hidden = true;
   $('disparar').disabled = true; dizer('cam-awb', 'Tirando a foto… segure firme');
   const quando = new Date(), aoVivo = Date.now() - visto.em < 2500 ? visto.awb : '';
   try {
@@ -264,7 +265,8 @@ async function noBanco(modo, f) {
   const b = await banco();
   try {
     return await new Promise((ok, nao) => {
-      const t = b.transaction('fila', modo), r = f(t.objectStore('fila'));
+      // strict: so da por gravado quando esta mesmo no armazenamento do celular
+      const t = b.transaction('fila', modo, { durability: 'strict' }), r = f(t.objectStore('fila'));
       t.oncomplete = () => ok(r.result); t.onerror = t.onabort = () => nao(t.error);
     });
   } finally { b.close(); }
@@ -282,10 +284,18 @@ async function guardar() {
   $('b-enviar').disabled = $('b-sem').disabled = true;
   try {
     await noBanco('readwrite', s => s.add({ nome: nomeDaFoto(f), awb: f.awb, po: f.po, dados: f.blob, erro: '' }));
-    descartar(); mostrar('fila'); enviarFila();
+    descartar(); mostrar('camera'); avisarGuardada(); atualizarFila(); enviarFila();   // nao espera o envio: ja pode fotografar a proxima
   } catch (x) {
     alert('Não consegui guardar a foto no celular (' + (x && x.name) + '). Ela continua na tela: tente enviar de novo.');
   } finally { $('b-enviar').disabled = $('b-sem').disabled = false; }
+}
+let fimDoAviso = 0;
+/** So e chamado com a foto ja gravada no celular. O aviso nao bloqueia: a camera abre por baixo. */
+function avisarGuardada() {
+  $('ok').hidden = false;
+  if (navigator.vibrate) navigator.vibrate(80);
+  clearTimeout(fimDoAviso);
+  fimDoAviso = setTimeout(() => { $('ok').hidden = true; }, 1600);
 }
 async function base64(blob) {
   return new Promise((ok, nao) => { const r = new FileReader(); r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1)); r.onerror = () => nao(r.error); r.readAsDataURL(blob); });
@@ -298,9 +308,12 @@ async function enviarFila() {
   } finally { enviando = false; atualizarFila(); }
 }
 async function enviarTodas() {
-  for (let { nome } of await fila()) {
-    const i = await noBanco('readonly', s => s.get(nome));
-    if (!i) continue;
+  const tentadas = new Set();
+  for (;;) {
+    // olha a fila de novo a cada foto: pega tambem as tiradas durante o envio
+    const i = (await fila()).find(f => !tentadas.has(f.nome));
+    if (!i) return;
+    let nome = i.nome; tentadas.add(nome);
     atualizarFila(nome);
     try {
       if (i.awb && !i.po && !i.consultado) {
@@ -311,7 +324,7 @@ async function enviarTodas() {
         const novo = PO_CERTO.test(po) ? nome.replace(/\.jpg$/, '_PO-' + po + '.jpg') : nome, velho = nome;
         i.consultado = true; i.erro = ''; if (novo !== nome) { i.po = po; i.nome = novo; }
         await noBanco('readwrite', s => { if (novo !== velho) s.delete(velho); return s.put(i); });
-        nome = novo;
+        nome = novo; tentadas.add(nome);
       }
       const sha = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await i.dados.arrayBuffer()))].map(b => b.toString(16).padStart(2, '0')).join('');
       const r = await ponte({ acao: 'salvar_foto', nome, sha256: sha, base64: await base64(i.dados) }, 120000);
@@ -330,7 +343,7 @@ async function enviarTodas() {
 function enviadas() { try { return JSON.parse(localStorage.getItem('enviadas')) || []; } catch (x) { return []; } }
 async function atualizarFila(nome) {
   const n = (await fila()).length;
-  $('b-fila').textContent = n ? 'Esperando: ' + n : 'Enviadas';
+  $('b-fila').textContent = n ? 'Fotos (' + n + ')' : 'Fotos';
   if (telaAtual === 'fila') desenharFila(nome);
 }
 async function desenharFila(nome) {
@@ -340,7 +353,7 @@ async function desenharFila(nome) {
   const linha = (t, c) => { const e = document.createElement('li'); e.textContent = t; if (c) e.className = c; l.append(e); };
   for (const i of espera) linha((i.nome === nome ? '⏳ Enviando: ' : i.erro ? '⚠ Ainda não foi (' + i.erro + '): ' : '⏳ Esperando: ') + quem(i), i.erro && i.nome !== nome ? 'aviso' : '');
   for (const i of feitas) linha('✔ No Drive ' + new Date(i.em).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) + ' · ' + quem(i));
-  dizer('fila-msg', espera.length ? espera.length + (espera.length > 1 ? ' fotos ainda não chegaram' : ' foto ainda não chegou') + ' ao Drive. Deixe o aplicativo aberto com internet.' : feitas.length ? 'Tudo chegou ao Drive. Nada ocupando o celular.' : 'Nenhuma foto enviada ainda.', espera.length ? 'aviso' : 'bom');
+  dizer('fila-msg', espera.length ? espera.length + (espera.length > 1 ? ' fotos ainda não chegaram' : ' foto ainda não chegou') + ' ao Drive. Pode continuar fotografando; antes de guardar o celular, abra aqui com internet até a lista zerar.' : feitas.length ? 'Tudo chegou ao Drive. Nada ocupando o celular.' : 'Nenhuma foto enviada ainda.', espera.length ? 'aviso' : 'bom');
 }
 $('b-fila').addEventListener('click', () => { mostrar('fila'); enviarFila(); });
 $('b-voltar').addEventListener('click', () => mostrar('camera'));

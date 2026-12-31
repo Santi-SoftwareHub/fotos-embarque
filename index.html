@@ -32,10 +32,14 @@
   #disparar { flex:0 0 78px; height:78px; border-radius:50%; background:#fff; border:7px solid var(--acao); }
   #zoom { width:100%; height:30dvh; display:block; background:#000; border-top:3px solid var(--acao); }
   li { padding:10px 0; border-bottom:1px solid #2b4c3f; overflow-wrap:anywhere; } ul { list-style:none; margin:0; padding:0; }
+  #ok { position:fixed; z-index:9; left:0; right:0; top:28dvh; margin:0 24px; padding:26px 16px; border-radius:22px; background:var(--acao); color:#06281a; font-size:30px; font-weight:700; text-align:center; pointer-events:none; }
+  #ok span { display:block; font-size:72px; line-height:1; }
   #qr { width:min(320px, 100%); image-rendering:pixelated; border-radius:10px; }
 </style>
 </head>
 <body>
+<div id="ok" role="status" hidden><span>✔</span>OK, foto enviada!</div>
+
 <section class="tela rolar" id="t-conectar" hidden>
   <h1>Conectar este celular</h1>
   <p id="conectar-msg" role="status">Este aparelho ainda não está conectado. No computador, abra esta mesma página, preencha os dados abaixo e aponte a câmera do celular para o código que aparecer.</p>
@@ -59,7 +63,7 @@
 <section class="tela" id="t-camera" hidden>
   <div class="faixa" role="status"><b id="cam-awb">Aponte para a etiqueta</b><br><span class="fraco" id="cam-dica">Enquadre a etiqueta e o visor da balança, sem flash</span></div>
   <div class="quadro"><video id="video" playsinline muted autoplay></video></div>
-  <div class="pe"><button id="b-fila">Enviadas</button><button id="disparar" aria-label="Tirar foto"></button><button id="b-luz" disabled>Luz</button></div>
+  <div class="pe"><button id="b-fila">Fotos</button><button id="disparar" aria-label="Tirar foto"></button><button id="b-luz" disabled>Luz</button></div>
 </section>
 
 <section class="tela" id="t-revisar" hidden>
@@ -67,7 +71,7 @@
   <div class="quadro"><img id="foto" alt="Foto tirada agora; toque para ampliar um ponto"></div>
   <canvas id="zoom" role="img" aria-label="Visor da balança ampliado"></canvas>
   <div class="faixa"><b>Dá para ler o peso?</b> <span class="fraco">Toque na foto para ampliar outro ponto.</span></div>
-  <div class="pe"><button id="b-outra">Não, tirar outra</button><button class="acao" id="b-enviar">Sim, enviar</button></div>
+  <div class="pe"><button id="b-outra">Tirar outra</button><button class="acao" id="b-enviar">Enviar</button></div>
 </section>
 
 <section class="tela rolar" id="t-digitar" hidden>
