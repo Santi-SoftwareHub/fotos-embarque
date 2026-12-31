@@ -2,7 +2,7 @@
 // A foto fica so no banco interno do aplicativo (nunca na galeria) e e apagada quando a ponte
 // devolve o mesmo sha256, ou seja, quando chegou inteira. Codigo oficial: fotos\app, no projeto.
 'use strict';
-const VERSAO = '1.3';   // aumentar a cada publicacao: e por ela que o celular sabe que ha versao nova
+const VERSAO = '1.4';   // aumentar a cada publicacao: e por ela que o celular sabe que ha versao nova
 const $ = id => document.getElementById(id);
 const ENDERECO = /^https:\/\/script\.google\.com\/macros\/s\/([A-Za-z0-9_-]{20,120})\/exec$/;
 const LADO_MAX = 2600;      // a foto vai com ate 2600 pontos no lado maior
@@ -110,9 +110,14 @@ function desligarCamera() {
   camera = trilha = null; $('video').srcObject = null;
 }
 async function olhar(s) {
+  let vez = false;
   while (camera === s) {
     if (leitor && $('video').readyState >= 2) {
-      const a = await lerEtiquetas($('video'));
+      const v = $('video');
+      vez = !vez;   // uma vez o quadro inteiro, outra so o meio, ampliado
+      let a = [];
+      if (vez) a = await lerEtiquetas(v);
+      else { const m = document.createElement('canvas'); m.width = v.videoWidth * 1.5; m.height = v.videoHeight * .9; m.getContext('2d').drawImage(v, 0, v.videoHeight * .2, v.videoWidth, v.videoHeight * .6, 0, 0, m.width, m.height); a = await lerEtiquetas(m); }
       if (camera !== s) return;
       if (a.length === 1) visto = { awb: a[0], em: Date.now() };
       const vale = Date.now() - visto.em < 2500;
@@ -126,13 +131,44 @@ $('b-luz').addEventListener('click', async () => {
 });
 
 // ------------------------------------------------------------ etiqueta
-/** Codigo de barras comprido da FedEx: 34 numeros, os 12 ultimos sao a AWB daquela caixa. */
+/** A AWB esta em dois codigos: o de barras comprido (34 numeros, os 12 ultimos) e o quadriculado grande
+ *  (12 numeros + 4 do formulario, logo antes de FDE). Basta um deles. */
 async function lerEtiquetas(imagem) {
   if (!leitor) return [];
   try {
     const l = await leitor.detect(imagem);
-    return [...new Set(l.map(c => c.rawValue.replace(/\D/g, '')).filter(d => d.length === 34).map(d => d.slice(-12)).filter(awbCerta))];
+    return [...new Set(l.map(c => {
+      if (c.format === 'pdf417') return (/\x1d(\d{12})\d{4}\x1dFDE\x1d/.exec(c.rawValue) || [])[1] || '';
+      const d = c.rawValue.replace(/\D/g, '');
+      return d.length === 34 ? d.slice(-12) : '';
+    }).filter(awbCerta))];
   } catch (x) { return []; }
+}
+/** Pedaco da imagem (y0 a y1, de 0 a 1), ampliado ou reduzido, com mais contraste se pedido. */
+function pedaco(im, y0, y1, escala, contraste) {
+  const c = document.createElement('canvas'), h = im.height * (y1 - y0);
+  c.width = Math.round(im.width * escala); c.height = Math.round(h * escala);
+  const g = c.getContext('2d');
+  if (contraste) g.filter = 'grayscale(1) contrast(1.6)';
+  g.drawImage(im, 0, im.height * y0, im.width, h, 0, 0, c.width, c.height);
+  return c;
+}
+/** Insiste na foto tirada: inteira, em outros tamanhos, em faixas e com mais contraste. Em cada rodada junta tudo o que
+ *  achou, para perceber quando ha duas etiquetas. */
+async function lerNaFoto(im) {
+  const maior = Math.max(im.width, im.height), dobro = Math.min(2, 4000 / maior), F = [[0, .5], [.25, .75], [.5, 1]];
+  const rodadas = [
+    () => [im], () => [pedaco(im, 0, 1, 1600 / maior)], () => [pedaco(im, 0, 1, dobro)],
+    () => F.map(f => pedaco(im, f[0], f[1], 1)), () => F.map(f => pedaco(im, f[0], f[1], dobro, true))
+  ];
+  const limite = Date.now() + 8000;
+  for (const r of rodadas) {
+    const achadas = new Set();
+    for (const p of r()) for (const a of await lerEtiquetas(p)) achadas.add(a);
+    if (achadas.size) return [...achadas];
+    if (Date.now() > limite) break;
+  }
+  return [];
 }
 /** O ultimo numero da AWB confere os outros 11: pega erro de digitacao. */
 function awbCerta(a) {
@@ -163,12 +199,12 @@ $('disparar').addEventListener('click', async () => {
     const t = document.createElement('canvas');
     t.width = Math.round(cru.width * f); t.height = Math.round(cru.height * f);
     t.getContext('2d').drawImage(cru, 0, 0, t.width, t.height);
-    const naFoto = await lerEtiquetas(cru);
-    cru.close();
-    if (naFoto.length > 1) { alert('Aparece mais de uma etiqueta na foto. Enquadre só uma caixa.'); dizer('cam-awb', 'Aponte para a etiqueta'); return; }
     const blob = await new Promise(r => t.toBlob(r, 'image/jpeg', 0.88));
     if (!blob) throw new Error('foto vazia');
-    foto = { blob, url: URL.createObjectURL(blob), tela: t, quando, awb: naFoto[0] || aoVivo, po: '' };
+    foto = { blob, url: URL.createObjectURL(blob), tela: t, quando, awb: '', po: '', aoVivo };
+    const nova = foto;
+    // a foto ja aparece; a leitura segue por tras
+    foto.lendo = lerNaFoto(cru).then(l => { cru.close(); nova.varias = l.length > 1; nova.awb = nova.varias ? '' : l[0] || nova.aoVivo; nova.lido = true; });
     revisar();
   } catch (x) {
     dizer('cam-awb', 'A foto não saiu. Tente de novo.', 'erro');
@@ -182,7 +218,10 @@ function revisar() {
 }
 async function mostrarAwb() {
   const f = foto;
-  if (!f.awb) { dizer('rev-awb', 'Etiqueta não lida', 'aviso'); dizer('rev-dica', 'Se puder, tire outra mais de perto e sem reflexo.', 'fraco'); return; }
+  if (!f.lido) { dizer('rev-awb', 'Lendo a etiqueta…'); dizer('rev-dica', '', 'fraco'); await f.lendo; }
+  if (foto !== f) return;
+  if (f.varias) { alert('Aparece mais de uma etiqueta na foto. Enquadre só uma caixa.'); outra(); return; }
+  if (!f.awb) { dizer('rev-awb', 'Etiqueta não lida', 'aviso'); dizer('rev-dica', 'Tire outra mais de perto e sem reflexo.', 'fraco'); return; }
   dizer('rev-awb', 'Etiqueta ' + bonito(f.awb), 'bom'); dizer('rev-dica', 'Procurando o pedido…', 'fraco');
   try {
     const r = await ponte({ acao: 'conferir_awb', awb: f.awb }, 15000);
@@ -230,31 +269,47 @@ function descartar() { if (foto) { URL.revokeObjectURL(foto.url); $('foto').remo
 function outra() { descartar(); mostrar('camera'); }
 $('b-outra').addEventListener('click', outra);
 $('b-dig-outra').addEventListener('click', outra);
-$('b-enviar').addEventListener('click', () => { if (foto.awb) guardar(); else { $('d-awb').value = ''; dizer('d-erro', '', 'erro'); mostrar('digitar'); } });
-$('b-sem').addEventListener('click', guardar);
-$('f-awb').addEventListener('submit', e => {
+$('b-enviar').addEventListener('click', async () => {
+  const f = foto;
+  if (!f) return;
+  $('b-enviar').disabled = true;
+  await f.lendo; $('b-enviar').disabled = false;
+  if (foto !== f || telaAtual !== 'revisar' || f.varias) return;
+  if (f.awb) guardar(); else { $('d-po').value = ''; dizer('d-erro', '', 'erro'); poAvisado = ''; mostrar('digitar'); }
+});
+// Caso excepcional: etiqueta nao lida mesmo insistindo. Pede o numero do pedido (nunca o da etiqueta).
+let poAvisado = '';
+$('f-po').addEventListener('submit', async e => {
   e.preventDefault();
-  const a = $('d-awb').value.replace(/\D/g, '');
-  if (!awbCerta(a)) { dizer('d-erro', 'Esse número não confere. Veja de novo os 12 números da etiqueta.', 'erro'); return; }
-  foto.awb = a; $('foto').src = foto.url; mostrar('revisar'); ampliar(...acharVisor(foto.tela)); mostrarAwb();
+  const f = foto, po = $('d-po').value.trim();
+  if (!/^\d{3,12}$/.test(po)) { dizer('d-erro', 'Digite só os números do pedido.', 'erro'); return; }
+  if (poAvisado !== po) {
+    $('b-usar').disabled = true; dizer('d-erro', 'Conferindo…', 'fraco');
+    let achou = true;
+    try { achou = (await ponte({ acao: 'conferir_po', po }, 6000)).achou; } catch (x) { /* sem internet ou ponte antiga: segue sem conferir */ }
+    $('b-usar').disabled = false;
+    if (foto !== f || telaAtual !== 'digitar') return;
+    if (!achou) { poAvisado = po; dizer('d-erro', 'Não achei o pedido ' + po + ' no registro da FedEx. Confira o número. Se estiver certo, toque de novo.', 'aviso'); return; }
+  }
+  dizer('d-erro', '', 'erro'); f.po = po; guardar();
 });
 
 // ------------------------------------------------------------ fila de envio
 function nomeDaFoto(f) {
   const d = f.quando, n = v => String(v).padStart(2, '0');
   return 'Foto_' + d.getFullYear() + '-' + n(d.getMonth() + 1) + '-' + n(d.getDate()) + '_' + n(d.getHours()) + '-' + n(d.getMinutes()) + '-' + n(d.getSeconds())
-    + (f.awb ? '_AWB-' + f.awb + (PO_CERTO.test(f.po) ? '_PO-' + f.po : '') : '_SEM-AWB') + '.jpg';
+    + (f.awb ? '_AWB-' + f.awb : '_SEM-AWB') + (PO_CERTO.test(f.po) ? '_PO-' + f.po : '') + '.jpg';
 }
 async function guardar() {
   if (!foto) return;
   const f = foto;
-  $('b-enviar').disabled = $('b-sem').disabled = true;
+  $('b-enviar').disabled = $('b-usar').disabled = true;
   try {
     await noBanco('readwrite', s => s.add({ nome: nomeDaFoto(f), awb: f.awb, po: f.po, dados: f.blob, erro: '' }));
     descartar(); mostrar('camera'); avisarGuardada(); atualizarFila(); enviarFila(); segundoPlano();   // nao espera o envio: ja pode fotografar a proxima
   } catch (x) {
     alert('Não consegui guardar a foto no celular (' + (x && x.name) + '). Ela continua na tela: tente enviar de novo.');
-  } finally { $('b-enviar').disabled = $('b-sem').disabled = false; }
+  } finally { $('b-enviar').disabled = $('b-usar').disabled = false; }
 }
 let fimDoAviso = 0;
 /** So e chamado com a foto ja gravada no celular. O aviso nao bloqueia: a camera abre por baixo. */
@@ -347,9 +402,10 @@ async function comecar() {
   $('versao').textContent = 'Versão ' + VERSAO + '. Atualiza sozinho ao abrir com internet.';
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   try {
-    if ('BarcodeDetector' in window && (await BarcodeDetector.getSupportedFormats()).includes('code_128')) leitor = new BarcodeDetector({ formats: ['code_128'] });
-  } catch (x) { /* sem leitor: a pessoa digita o numero */ }
-  if (!leitor) $('cam-dica').textContent = 'Este aparelho não lê código de barras: o número da etiqueta será digitado';
+    if ('BarcodeDetector' in window && (await BarcodeDetector.getSupportedFormats()).includes('code_128'))
+      leitor = new BarcodeDetector({ formats: (await BarcodeDetector.getSupportedFormats()).filter(f => f === 'code_128' || f === 'pdf417') });
+  } catch (x) { /* sem leitor: a pessoa digita o pedido */ }
+  if (!leitor) $('cam-dica').textContent = 'Este aparelho não lê código de barras: o número do pedido será digitado';
   if (conexao()) await gravarDado('conexao', conexao());
   if ((await fila()).length) segundoPlano();
   atualizarFila();

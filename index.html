@@ -76,11 +76,12 @@
 </section>
 
 <section class="tela rolar" id="t-digitar" hidden>
-  <h1>Não li o código de barras</h1>
-  <p>O melhor é tirar outra foto mais de perto, sem reflexo na etiqueta. Se não der, digite o número da etiqueta (TRK#, 12 números).</p>
-  <form id="f-awb"><label>Número da etiqueta<input id="d-awb" inputmode="numeric" maxlength="16" autocomplete="off"></label><p class="erro" id="d-erro" role="alert"></p>
-    <div class="pe" style="padding:14px 0"><button type="button" id="b-dig-outra">Tirar outra</button><button class="acao">Usar este número</button></div></form>
-  <button id="b-sem">Enviar sem o número</button>
+  <h1>Não consegui ler a etiqueta</h1>
+  <p>Tire outra foto mais de perto e sem reflexo.</p>
+  <button class="acao" id="b-dig-outra">Tirar outra foto</button>
+  <p style="margin-top:18px">Se não der mesmo, digite o <b>número do pedido</b>:</p>
+  <form id="f-po"><label>Número do pedido<input id="d-po" inputmode="numeric" maxlength="12" autocomplete="off"></label><p class="erro" id="d-erro" role="alert"></p>
+    <button id="b-usar" style="width:100%;margin-top:14px">Enviar com este pedido</button></form>
 </section>
 
 <section class="tela rolar" id="t-esperar" hidden>

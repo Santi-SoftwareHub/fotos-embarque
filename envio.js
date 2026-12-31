@@ -70,7 +70,13 @@ async function enviarTodas() {
         nome = novo; tentadas.add(nome);
       }
       const sha = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await i.dados.arrayBuffer()))].map(b => b.toString(16).padStart(2, '0')).join('');
-      const r = await ponte({ acao: 'salvar_foto', nome, sha256: sha, base64: await base64(i.dados) }, 120000);
+      const mandar = async n => ponte({ acao: 'salvar_foto', nome: n, sha256: sha, base64: await base64(i.dados) }, 120000);
+      let r;
+      try { r = await mandar(nome); } catch (x) {
+        // a ponte 1.5 nao aceita SEM-AWB com o pedido no nome: melhor a foto chegar sem ele do que ficar presa
+        if (!/_SEM-AWB_PO-/.test(nome) || !/fora do padrao/.test(x.message)) throw x;
+        r = await mandar(nome.replace(/_PO-.*\.jpg$/, '.jpg'));
+      }
       if (r.sha256 !== sha) throw new Error('o Drive não confirmou a foto inteira');
       const h = await lerDado('enviadas') || []; h.unshift({ nome: r.nome, awb: i.awb, po: i.po, em: Date.now() });
       await gravarDado('enviadas', h.slice(0, 30));
