@@ -2,9 +2,8 @@
 // A foto fica so no banco interno do aplicativo (nunca na galeria) e e apagada quando a ponte
 // devolve o mesmo sha256, ou seja, quando chegou inteira. Codigo oficial: fotos\app, no projeto.
 'use strict';
-const VERSAO = '1.2';   // aumentar a cada publicacao: e por ela que o celular sabe que ha versao nova
+const VERSAO = '1.3';   // aumentar a cada publicacao: e por ela que o celular sabe que ha versao nova
 const $ = id => document.getElementById(id);
-const LOCAL = location.hostname === 'localhost';   // so para testar no computador, com a ponte de mentira
 const ENDERECO = /^https:\/\/script\.google\.com\/macros\/s\/([A-Za-z0-9_-]{20,120})\/exec$/;
 const LADO_MAX = 2600;      // a foto vai com ate 2600 pontos no lado maior
 let leitor = null, camera = null, trilha = null, luz = false, telaAtual = '';
@@ -25,20 +24,6 @@ function dizer(id, texto, classe) { const e = $(id); e.textContent = texto; e.cl
 function conexao() {
   try { return JSON.parse(localStorage.getItem('conexao')); } catch (x) { return null; }
 }
-async function ponte(pedido, ms, con) {
-  const c = con || conexao();
-  if (!c) throw new Error('aplicativo sem conexão com a ponte');
-  const url = LOCAL && c.d === 'teste' ? '/ponte' : 'https://script.google.com/macros/s/' + c.d + '/exec';
-  let r;
-  try {
-    // texto simples: o Google nao aceita a pergunta previa que o navegador faz com JSON
-    r = await fetch(url, { method: 'POST', body: JSON.stringify({ ...pedido, chave: c.k }), signal: AbortSignal.timeout(ms || 20000), credentials: 'omit' });
-  } catch (x) { throw Object.assign(new Error('sem resposta da internet'), { rede: true }); }
-  let j;
-  try { j = await r.json(); } catch (x) { throw Object.assign(new Error('resposta estranha da ponte'), { rede: true }); }
-  if (!j.ok) throw new Error(j.erro === 'acao desconhecida' ? 'a ponte ainda está na versão antiga' : (j.erro || 'erro na ponte'));
-  return j;
-}
 function lerCampos() {
   const url = $('c-url').value.trim(), k = $('c-chave').value.trim(), m = ENDERECO.exec(url);
   if (!m && !(LOCAL && url === 'http://localhost/teste')) throw new Error('O endereço não parece ser o da ponte. Ele começa com https://script.google.com e termina em /exec.');
@@ -51,6 +36,7 @@ async function conectar(c) {
     await ponte({ acao: 'teste_fotos' }, 30000, c);
   } catch (x) { dizer('conectar-msg', 'Não conectou: ' + x.message + '.', 'erro'); return false; }
   localStorage.setItem('conexao', JSON.stringify(c));
+  await gravarDado('conexao', c);
   $('c-chave').value = '';
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
   mostrarInicio(); enviarFila();
@@ -254,25 +240,6 @@ $('f-awb').addEventListener('submit', e => {
 });
 
 // ------------------------------------------------------------ fila de envio
-function banco() {
-  return new Promise((ok, nao) => {
-    const r = indexedDB.open('fotos', 1);
-    r.onupgradeneeded = () => r.result.createObjectStore('fila', { keyPath: 'nome' });
-    r.onsuccess = () => ok(r.result); r.onerror = () => nao(r.error);
-  });
-}
-async function noBanco(modo, f) {
-  const b = await banco();
-  try {
-    return await new Promise((ok, nao) => {
-      // strict: so da por gravado quando esta mesmo no armazenamento do celular
-      const t = b.transaction('fila', modo, { durability: 'strict' }), r = f(t.objectStore('fila'));
-      t.oncomplete = () => ok(r.result); t.onerror = t.onabort = () => nao(t.error);
-    });
-  } finally { b.close(); }
-}
-const fila = () => noBanco('readonly', s => s.getAll());
-const PO_CERTO = /^[A-Za-z0-9][A-Za-z0-9-]{2,24}$/;
 function nomeDaFoto(f) {
   const d = f.quando, n = v => String(v).padStart(2, '0');
   return 'Foto_' + d.getFullYear() + '-' + n(d.getMonth() + 1) + '-' + n(d.getDate()) + '_' + n(d.getHours()) + '-' + n(d.getMinutes()) + '-' + n(d.getSeconds())
@@ -284,7 +251,7 @@ async function guardar() {
   $('b-enviar').disabled = $('b-sem').disabled = true;
   try {
     await noBanco('readwrite', s => s.add({ nome: nomeDaFoto(f), awb: f.awb, po: f.po, dados: f.blob, erro: '' }));
-    descartar(); mostrar('camera'); avisarGuardada(); atualizarFila(); enviarFila();   // nao espera o envio: ja pode fotografar a proxima
+    descartar(); mostrar('camera'); avisarGuardada(); atualizarFila(); enviarFila(); segundoPlano();   // nao espera o envio: ja pode fotografar a proxima
   } catch (x) {
     alert('Não consegui guardar a foto no celular (' + (x && x.name) + '). Ela continua na tela: tente enviar de novo.');
   } finally { $('b-enviar').disabled = $('b-sem').disabled = false; }
@@ -297,9 +264,6 @@ function avisarGuardada() {
   clearTimeout(fimDoAviso);
   fimDoAviso = setTimeout(() => { $('ok').hidden = true; }, 1600);
 }
-async function base64(blob) {
-  return new Promise((ok, nao) => { const r = new FileReader(); r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1)); r.onerror = () => nao(r.error); r.readAsDataURL(blob); });
-}
 async function enviarFila() {
   if (enviando || !conexao()) return;
   enviando = true;
@@ -307,59 +271,60 @@ async function enviarFila() {
     await (navigator.locks ? navigator.locks.request('envio', { ifAvailable: true }, async t => { if (t) await enviarTodas(); }) : enviarTodas());
   } finally { enviando = false; atualizarFila(); }
 }
-async function enviarTodas() {
-  const tentadas = new Set();
-  for (;;) {
-    // olha a fila de novo a cada foto: pega tambem as tiradas durante o envio
-    const i = (await fila()).find(f => !tentadas.has(f.nome));
-    if (!i) return;
-    let nome = i.nome; tentadas.add(nome);
-    atualizarFila(nome);
-    try {
-      if (i.awb && !i.po && !i.consultado) {
-        // o pedido nao chegou a tempo na tela: procura uma vez, antes do 1o envio. Depois o nome nao muda mais,
-        // para uma nova tentativa nunca virar foto repetida no Drive
-        let po = '';
-        try { po = (await ponte({ acao: 'conferir_awb', awb: i.awb }, 20000)).po; } catch (x) { if (x.rede) throw x; }
-        const novo = PO_CERTO.test(po) ? nome.replace(/\.jpg$/, '_PO-' + po + '.jpg') : nome, velho = nome;
-        i.consultado = true; i.erro = ''; if (novo !== nome) { i.po = po; i.nome = novo; }
-        await noBanco('readwrite', s => { if (novo !== velho) s.delete(velho); return s.put(i); });
-        nome = novo; tentadas.add(nome);
-      }
-      const sha = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await i.dados.arrayBuffer()))].map(b => b.toString(16).padStart(2, '0')).join('');
-      const r = await ponte({ acao: 'salvar_foto', nome, sha256: sha, base64: await base64(i.dados) }, 120000);
-      if (r.sha256 !== sha) throw new Error('o Drive não confirmou a foto inteira');
-      const h = enviadas(); h.unshift({ nome: r.nome, awb: i.awb, po: i.po, em: Date.now() });
-      localStorage.setItem('enviadas', JSON.stringify(h.slice(0, 30)));
-      await noBanco('readwrite', s => s.delete(nome));
-    } catch (x) {
-      const ainda = await noBanco('readonly', s => s.get(nome));
-      if (ainda) { ainda.erro = x.message || 'erro'; await noBanco('readwrite', s => s.put(ainda)); }
-      if (x.rede) return;   // sem internet: nao adianta tentar as outras agora
-    }
-    atualizarFila();
-  }
-}
-function enviadas() { try { return JSON.parse(localStorage.getItem('enviadas')) || []; } catch (x) { return []; } }
 async function atualizarFila(nome) {
   const n = (await fila()).length;
   $('b-fila').textContent = n ? 'Fotos (' + n + ')' : 'Fotos';
+  $('naofeche').hidden = !n;
+  $('naofeche').textContent = 'Enviando ' + (n > 1 ? n + ' fotos' : '1 foto') + '. Não feche o aplicativo ainda.';
+  if (telaAtual === 'esperar') {
+    if (n) $('esp-msg').textContent = (n > 1 ? 'Faltam ' + n + ' fotos' : 'Falta 1 foto') + ' para enviar.';
+    else encerrar();
+  }
   if (telaAtual === 'fila') desenharFila(nome);
 }
 async function desenharFila(nome) {
-  const espera = await fila(), feitas = enviadas(), l = $('fila-lista');
+  const espera = await fila(), feitas = await lerDado('enviadas') || [], l = $('fila-lista');
   const quem = i => (i.po ? 'Pedido ' + i.po + ' · ' : '') + (i.awb ? bonito(i.awb) : 'sem número da etiqueta');
   l.textContent = '';
   const linha = (t, c) => { const e = document.createElement('li'); e.textContent = t; if (c) e.className = c; l.append(e); };
   for (const i of espera) linha((i.nome === nome ? '⏳ Enviando: ' : i.erro ? '⚠ Ainda não foi (' + i.erro + '): ' : '⏳ Esperando: ') + quem(i), i.erro && i.nome !== nome ? 'aviso' : '');
   for (const i of feitas) linha('✔ No Drive ' + new Date(i.em).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) + ' · ' + quem(i));
-  dizer('fila-msg', espera.length ? espera.length + (espera.length > 1 ? ' fotos ainda não chegaram' : ' foto ainda não chegou') + ' ao Drive. Pode continuar fotografando; antes de guardar o celular, abra aqui com internet até a lista zerar.' : feitas.length ? 'Tudo chegou ao Drive. Nada ocupando o celular.' : 'Nenhuma foto enviada ainda.', espera.length ? 'aviso' : 'bom');
+  dizer('fila-msg', espera.length ? espera.length + (espera.length > 1 ? ' fotos ainda não chegaram' : ' foto ainda não chegou') + ' ao Drive. Pode continuar fotografando; não feche o aplicativo até a lista zerar.' : feitas.length ? 'Tudo chegou ao Drive. Nada ocupando o celular.' : 'Nenhuma foto enviada ainda.', espera.length ? 'aviso' : 'bom');
 }
 $('b-fila').addEventListener('click', () => { mostrar('fila'); enviarFila(); });
 $('b-voltar').addEventListener('click', () => mostrar('camera'));
 $('b-ligar-outro').addEventListener('click', () => mostrar('conectar'));
 
+// ------------------------------------------------------------ fechar
+/** Pede ao Android para continuar o envio mesmo com o aplicativo fechado, assim que houver internet. */
+let temSegundoPlano = false;
+async function segundoPlano() {
+  try { await (await navigator.serviceWorker.ready).sync.register('fotos'); temSegundoPlano = true; } catch (x) { temSegundoPlano = false; }
+}
+// O botao voltar do celular passa por aqui. Inicio e arrastar para o lado o Android nao deixa interceptar.
+const segurarVoltar = () => { if (!history.state || !history.state.segura) history.pushState({ segura: 1 }, ''); };
+addEventListener('popstate', async () => {
+  if (telaAtual === 'revisar' || telaAtual === 'digitar') { segurarVoltar(); outra(); return; }
+  if (telaAtual === 'fila') { segurarVoltar(); mostrar('camera'); return; }
+  if (telaAtual === 'camera' && (await fila()).length) {
+    $('esp-extra').textContent = temSegundoPlano ? 'Se precisar mesmo sair, toque em voltar de novo: o celular tenta terminar o envio sozinho.' : 'Se sair agora, as fotos ficam guardadas e seguem quando você abrir de novo.';
+    mostrar('esperar'); atualizarFila();
+  }
+});
+$('b-esperar').addEventListener('click', () => { segurarVoltar(); mostrar('camera'); });
+/** Tudo enviado e ninguem usando: desliga a camera e tenta fechar. Se o Android nao deixar, fica parado nesta tela. */
+function encerrar() { mostrar('parado'); window.close(); }
+let ultimoToque = Date.now();
+addEventListener('pointerdown', () => { ultimoToque = Date.now(); if (telaAtual === 'camera') segurarVoltar(); }, true);
+$('b-continuar').addEventListener('click', () => { segurarVoltar(); mostrar('camera'); });
+const PARADO_MS = 3 * 60000;
+async function verParado() {
+  if (Date.now() - ultimoToque > PARADO_MS && ['camera', 'fila'].includes(telaAtual) && !enviando && !(await fila()).length) encerrar();
+}
+setInterval(verParado, 15000);
+
 // ------------------------------------------------------------ comeco
+new BroadcastChannel('fotos').onmessage = e => atualizarFila(e.data);
 /** Aplicativo que ficou aberto: ao voltar para ele, ve se ha versao nova e recarrega. Nunca no meio de uma foto ou envio.
  *  No maximo uma recarga a cada 10 minutos, para nunca ficar recarregando sem parar. */
 async function verVersao() {
@@ -373,10 +338,10 @@ async function verVersao() {
 }
 addEventListener('online', enviarFila);
 addEventListener('hashchange', () => { if (location.hash) location.reload(); });   // codigo novo lido com o aplicativo aberto
-setInterval(enviarFila, 20000);
+setInterval(async () => { if ((await fila()).length) enviarFila(); }, 20000);
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) desligarCamera();
-  else { if (telaAtual === 'camera') ligarCamera(); enviarFila(); verVersao(); }
+  if (document.hidden) { desligarCamera(); fila().then(f => { if (f.length) segundoPlano(); }); }
+  else { ultimoToque = Date.now(); if (telaAtual === 'parado') mostrar('camera'); else if (telaAtual === 'camera') ligarCamera(); enviarFila(); verVersao(); }
 });
 async function comecar() {
   $('versao').textContent = 'Versão ' + VERSAO + '. Atualiza sozinho ao abrir com internet.';
@@ -385,6 +350,8 @@ async function comecar() {
     if ('BarcodeDetector' in window && (await BarcodeDetector.getSupportedFormats()).includes('code_128')) leitor = new BarcodeDetector({ formats: ['code_128'] });
   } catch (x) { /* sem leitor: a pessoa digita o numero */ }
   if (!leitor) $('cam-dica').textContent = 'Este aparelho não lê código de barras: o número da etiqueta será digitado';
+  if (conexao()) await gravarDado('conexao', conexao());
+  if ((await fila()).length) segundoPlano();
   atualizarFila();
   const h = new URLSearchParams(location.hash.slice(1)), d = h.get('d'), k = h.get('k');
   if (location.hash) history.replaceState(null, '', location.pathname);   // a chave nao fica no endereco nem no historico

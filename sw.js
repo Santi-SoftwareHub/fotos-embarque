@@ -1,6 +1,7 @@
 // Deixa o aplicativo abrir sem internet. Com internet, pega sempre a versao mais nova.
+importScripts('envio.js');
 const CACHE = 'fotos-embarque';
-const ARQUIVOS = ['./', 'app.js', 'qr.js', 'manifest.webmanifest', 'icone-192.png', 'icone-512.png'];
+const ARQUIVOS = ['./', 'app.js', 'envio.js', 'qr.js', 'manifest.webmanifest', 'icone-192.png', 'icone-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ARQUIVOS)).then(() => self.skipWaiting()));
 });
@@ -21,4 +22,12 @@ self.addEventListener('fetch', e => {
       throw x;
     }
   })());
+});
+// Envio em segundo plano: o celular chama aqui quando ha internet, mesmo com o aplicativo fechado.
+// Se a tela estiver enviando, espera a vez; se sobrar foto, o erro faz o celular tentar de novo mais tarde.
+self.addEventListener('sync', e => {
+  if (e.tag !== 'fotos') return;
+  e.waitUntil(navigator.locks.request('envio', enviarTodas).then(async () => {
+    if ((await fila()).length) throw new Error('ainda ha fotos para enviar');
+  }));
 });
