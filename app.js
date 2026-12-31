@@ -2,6 +2,7 @@
 // A foto fica so no banco interno do aplicativo (nunca na galeria) e e apagada quando a ponte
 // devolve o mesmo sha256, ou seja, quando chegou inteira. Codigo oficial: fotos\app, no projeto.
 'use strict';
+const VERSAO = '1.1';   // aumentar a cada publicacao: e por ela que o celular sabe que ha versao nova
 const $ = id => document.getElementById(id);
 const LOCAL = location.hostname === 'localhost';   // so para testar no computador, com a ponte de mentira
 const ENDERECO = /^https:\/\/script\.google\.com\/macros\/s\/([A-Za-z0-9_-]{20,120})\/exec$/;
@@ -52,7 +53,7 @@ async function conectar(c) {
   localStorage.setItem('conexao', JSON.stringify(c));
   $('c-chave').value = '';
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
-  mostrar('camera'); enviarFila();
+  mostrarInicio(); enviarFila();
   return true;
 }
 $('f-conectar').addEventListener('submit', e => {
@@ -73,6 +74,32 @@ $('b-qr').addEventListener('click', async () => {
   dizer('conectar-msg', 'Aponte a câmera do celular para o código e abra o endereço no Chrome. Depois feche esta página: o código vale como a chave.', 'bom');
   q.scrollIntoView();
 });
+
+// ------------------------------------------------------------ icone no celular
+// O navegador so deixa criar o icone com um toque da pessoa; o convite dele chega neste evento.
+let convite = null;
+const peloIcone = () => matchMedia('(display-mode: standalone)').matches;
+function mostrarInicio() {
+  if (peloIcone() || localStorage.getItem('icone')) { mostrar('camera'); return; }
+  mostrar('instalar');
+  setTimeout(() => { if (!convite) $('inst-manual').hidden = false; }, 6000);
+}
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); convite = e; $('inst-manual').hidden = true; });
+addEventListener('appinstalled', () => {
+  localStorage.setItem('icone', '1');
+  dizer('inst-msg', 'Pronto! Feche esta página e abra pelo ícone Fotos, na tela do celular.', 'bom');
+  $('b-instalar').hidden = $('inst-manual').hidden = true; $('b-inst-depois').textContent = 'Usar agora por aqui';
+});
+$('b-instalar').addEventListener('click', async () => {
+  if (!convite) { $('inst-manual').hidden = false; return; }
+  const c = convite; convite = null;   // cada convite so vale uma vez
+  try {
+    await c.prompt();
+    if ((await c.userChoice).outcome === 'accepted') dizer('inst-msg', 'Criando o ícone… pode levar alguns segundos.');
+    else $('inst-manual').hidden = false;
+  } catch (x) { $('inst-manual').hidden = false; }
+});
+$('b-inst-depois').addEventListener('click', () => mostrar('camera'));
 
 // ------------------------------------------------------------ camera
 async function ligarCamera() {
@@ -243,10 +270,11 @@ async function noBanco(modo, f) {
   } finally { b.close(); }
 }
 const fila = () => noBanco('readonly', s => s.getAll());
+const PO_CERTO = /^[A-Za-z0-9][A-Za-z0-9-]{2,24}$/;
 function nomeDaFoto(f) {
   const d = f.quando, n = v => String(v).padStart(2, '0');
   return 'Foto_' + d.getFullYear() + '-' + n(d.getMonth() + 1) + '-' + n(d.getDate()) + '_' + n(d.getHours()) + '-' + n(d.getMinutes()) + '-' + n(d.getSeconds())
-    + (f.awb ? '_AWB-' + f.awb + (/^[A-Za-z0-9][A-Za-z0-9-]{2,24}$/.test(f.po) ? '_PO-' + f.po : '') : '_SEM-AWB') + '.jpg';
+    + (f.awb ? '_AWB-' + f.awb + (PO_CERTO.test(f.po) ? '_PO-' + f.po : '') : '_SEM-AWB') + '.jpg';
 }
 async function guardar() {
   if (!foto) return;
@@ -270,11 +298,21 @@ async function enviarFila() {
   } finally { enviando = false; atualizarFila(); }
 }
 async function enviarTodas() {
-  for (const { nome } of await fila()) {
+  for (let { nome } of await fila()) {
     const i = await noBanco('readonly', s => s.get(nome));
     if (!i) continue;
-    i.estado = 'enviando'; atualizarFila(nome);
+    atualizarFila(nome);
     try {
+      if (i.awb && !i.po && !i.consultado) {
+        // o pedido nao chegou a tempo na tela: procura uma vez, antes do 1o envio. Depois o nome nao muda mais,
+        // para uma nova tentativa nunca virar foto repetida no Drive
+        let po = '';
+        try { po = (await ponte({ acao: 'conferir_awb', awb: i.awb }, 20000)).po; } catch (x) { if (x.rede) throw x; }
+        const novo = PO_CERTO.test(po) ? nome.replace(/\.jpg$/, '_PO-' + po + '.jpg') : nome, velho = nome;
+        i.consultado = true; i.erro = ''; if (novo !== nome) { i.po = po; i.nome = novo; }
+        await noBanco('readwrite', s => { if (novo !== velho) s.delete(velho); return s.put(i); });
+        nome = novo;
+      }
       const sha = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await i.dados.arrayBuffer()))].map(b => b.toString(16).padStart(2, '0')).join('');
       const r = await ponte({ acao: 'salvar_foto', nome, sha256: sha, base64: await base64(i.dados) }, 120000);
       if (r.sha256 !== sha) throw new Error('o Drive não confirmou a foto inteira');
@@ -309,14 +347,26 @@ $('b-voltar').addEventListener('click', () => mostrar('camera'));
 $('b-ligar-outro').addEventListener('click', () => mostrar('conectar'));
 
 // ------------------------------------------------------------ comeco
+/** Aplicativo que ficou aberto: ao voltar para ele, ve se ha versao nova e recarrega. Nunca no meio de uma foto ou envio.
+ *  No maximo uma recarga a cada 10 minutos, para nunca ficar recarregando sem parar. */
+async function verVersao() {
+  if (Date.now() - (+sessionStorage.getItem('recarga') || 0) < 600000) return;
+  try {
+    const m = /const VERSAO = '([^']+)'/.exec(await (await fetch('app.js', { cache: 'no-cache', signal: AbortSignal.timeout(8000) })).text());
+    if (!m || m[1] === VERSAO || foto || enviando || $('disparar').disabled || !['camera', 'fila'].includes(telaAtual)) return;
+    sessionStorage.setItem('recarga', Date.now());
+    location.reload();
+  } catch (x) { /* sem internet: fica com a versao que tem */ }
+}
 addEventListener('online', enviarFila);
 addEventListener('hashchange', () => { if (location.hash) location.reload(); });   // codigo novo lido com o aplicativo aberto
 setInterval(enviarFila, 20000);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) desligarCamera();
-  else { if (telaAtual === 'camera') ligarCamera(); enviarFila(); }
+  else { if (telaAtual === 'camera') ligarCamera(); enviarFila(); verVersao(); }
 });
 async function comecar() {
+  $('versao').textContent = 'Versão ' + VERSAO + '. Atualiza sozinho ao abrir com internet.';
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   try {
     if ('BarcodeDetector' in window && (await BarcodeDetector.getSupportedFormats()).includes('code_128')) leitor = new BarcodeDetector({ formats: ['code_128'] });
@@ -329,7 +379,7 @@ async function comecar() {
     mostrar('conectar');
     if (await conectar({ d, k })) return;
   }
-  mostrar(conexao() ? 'camera' : 'conectar');
+  if (conexao()) mostrarInicio(); else mostrar('conectar');
   if (conexao()) enviarFila();
 }
 comecar();

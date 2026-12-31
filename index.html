@@ -47,6 +47,15 @@
   <canvas id="qr" hidden role="img" aria-label="Código QR para conectar o celular"></canvas>
 </section>
 
+<section class="tela rolar" id="t-instalar" hidden>
+  <h1>Celular conectado</h1>
+  <img src="icone-192.png" alt="" width="112" height="112" style="border-radius:24px">
+  <p id="inst-msg" role="status">Falta só criar o ícone <b>Fotos</b> neste celular. Depois é só tocar nele: não precisa mais do código QR.</p>
+  <button class="acao" id="b-instalar">Criar o ícone no celular</button>
+  <p id="inst-manual" hidden>Se o botão não funcionar: toque nos três pontos do navegador e em <b>Adicionar à tela inicial</b> (ou <b>Instalar aplicativo</b>).</p>
+  <button id="b-inst-depois">Agora não</button>
+</section>
+
 <section class="tela" id="t-camera" hidden>
   <div class="faixa" role="status"><b id="cam-awb">Aponte para a etiqueta</b><br><span class="fraco" id="cam-dica">Enquadre a etiqueta e o visor da balança, sem flash</span></div>
   <div class="quadro"><video id="video" playsinline muted autoplay></video></div>
@@ -76,6 +85,7 @@
   <button class="acao" id="b-voltar">Voltar para a câmera</button>
   <button id="b-ligar-outro">Trocar a conexão</button>
   <p class="fraco">A foto fica só dentro deste aplicativo até chegar ao Drive e então é apagada. Não vai para a galeria. Não limpe os dados do Chrome com fotos esperando.</p>
+  <p class="fraco" id="versao"></p>
 </section>
 <script src="qr.js"></script>
 <script src="app.js"></script>
